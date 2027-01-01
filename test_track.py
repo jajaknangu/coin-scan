@@ -38,13 +38,35 @@ class Track(unittest.TestCase):
         self.assertEqual(track.verdict({**s, "n": 20, "vs_mkt": -0.1}), "시장만 못함")
 
 
+class Frames(unittest.TestCase):
+    def test_bar_column_and_once_a_day(self):
+        rows = [{**row("X", "2027-01-01 00:00", 1), "bar": "1d"}, {**row("X", "2027-01-01 00:00", 1, "4시간"), "bar": "4h"},
+                {**row("X", "2027-01-01 01:00", 1, "1시간"), "bar": "1h"}]
+        e = track.entries(rows)
+        self.assertEqual([str(x["at"])[:16] for x in e], ["2027-01-02 00:00", "2027-01-01 04:00", "2027-01-01 02:00"])
+        self.assertEqual([x["tf"] for x in track.per_day(e)], ["1시간", "일봉"])
+
+    def test_candidates_keep_own_bar_and_log_upgrade(self):
+        import scan
+        c = {"grade": "통과", "trades": 12, "ret": 0.1, "hold": 0, "mdd": -0.1, "win": 0.5}
+        st = lambda asof, px: {"fresh": {"UT봇": c}, "up": True, "on": [], "close": px, "asof": asof}
+        out = scan.candidates([{"id": "X", "name": "x", "market": "코인", "value": 1, "d": st("2026-12-31 00:00", 1), "h": st("2027-01-01 00:00", 2), "h1": st("2027-01-01 03:00", 3)}])
+        self.assertEqual([(w["tf"], w["close"]) for w in out[0]["why"]], [("일봉", 1), ("4시간", 2), ("1시간", 3)])
+        self.assertEqual(out[0]["close"], 3)
+        p = os.path.join(tempfile.mkdtemp(), "c.csv")
+        with open(p, "w", encoding="utf-8-sig") as f: f.write("logged_at,id,name,asof,close,tf,idea,grade\nt,X,x,2026-12-31 20:00,5,일봉,A,통과\nt,X,x,2026-12-31 20:00,5,4시간,A,통과\n")
+        scan.save_log(out, p); scan.save_log(out, p)          # 두 번 불러도 중복 없음
+        rows = track.load_log(p)
+        self.assertEqual([r["bar"] for r in rows], ["4h", "4h", "1d", "4h", "1h"])
+
+
 class Marks(unittest.TestCase):
     def test_new(self):
         p = os.path.join(tempfile.mkdtemp(), "paper", "last.json")
-        self.assertEqual(marks.new_ids({"A"}, p, now=14400), set())          # 첫 실행
-        self.assertEqual(marks.new_ids({"A", "B"}, p, now=28800), {"B"})
-        self.assertEqual(marks.new_ids({"A", "B"}, p, now=28900), {"B"})     # 같은 구간 재실행
-        self.assertEqual(marks.new_ids({"A", "B"}, p, now=43200), set())
+        self.assertEqual(marks.new_ids({"A"}, p, now=3600), set())          # 첫 실행
+        self.assertEqual(marks.new_ids({"A", "B"}, p, now=7200), {"B"})
+        self.assertEqual(marks.new_ids({"A", "B"}, p, now=7300), {"B"})     # 같은 구간 재실행
+        self.assertEqual(marks.new_ids({"A", "B"}, p, now=10800), set())
 
 
 if __name__ == "__main__":

@@ -1,10 +1,10 @@
-"""직전 4시간 훑기에 없던 종목 표시."""
+"""직전 시간 훑기에 없던 종목 표시."""
 import json, os, time
 
 
 def new_ids(ids, path, now=None):
-    """같은 4시간 구간에서 다시 돌려도 표시가 사라지지 않는다. 비교 대상이 없으면 빈 집합."""
-    bar = int((now or time.time()) // 14400)
+    """같은 1시간 구간에서 다시 돌려도 표시가 사라지지 않는다. 비교 대상이 없으면 빈 집합."""
+    bar = int((now or time.time()) // 3600)
     state = {}
     if os.path.exists(path):
         with open(path, encoding="utf-8") as fp: state = json.load(fp)

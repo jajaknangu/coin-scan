@@ -1,7 +1,7 @@
 name: coin-scan
 on:
   schedule:
-    - cron: "10 0,4,8,12,16,20 * * *"
+    - cron: "5 * * * *"          # 매시간. 1시간봉 마감 직후
   workflow_dispatch:
   push:
     branches: [main]

@@ -20,15 +20,27 @@ def load_log(path):
         return list(csv.DictReader(fp))
 
 
-def entries(rows):
-    """기록 한 줄마다 신호 봉의 마감 시각(UTC)을 붙인다. 같은 묶음에 4시간 신호가 있으면 asof 는 4시간봉이다."""
+SPAN = {"1d": DAY, "4h": H4, "1h": pd.Timedelta(hours=1)}
+
+
+def guess_bars(rows):
+    """bar 칸이 없던 때의 기록. 같은 묶음에 4시간 신호가 있으면 asof 는 4시간봉이었다."""
     four = {(r["id"], r["asof"], r["logged_at"]) for r in rows if r["tf"] == "4시간"}
-    out = []
-    for r in rows:
-        start = pd.Timestamp(r["asof"])
-        is4 = (r["id"], r["asof"], r["logged_at"]) in four or start.hour != 0
-        out.append({"id": r["id"], "tf": r["tf"], "idea": r["idea"], "price": float(r["close"]), "at": start + (H4 if is4 else DAY)})
-    return out
+    return ["4h" if (r["id"], r["asof"], r["logged_at"]) in four or pd.Timestamp(r["asof"]).hour != 0 else "1d" for r in rows]
+
+
+def entries(rows):
+    """기록 한 줄마다 신호 봉의 마감 시각(UTC)을 붙인다."""
+    return [{"id": r["id"], "tf": r["tf"], "idea": r["idea"], "price": float(r["close"]),
+             "at": pd.Timestamp(r["asof"]) + SPAN[r.get("bar") or g]} for r, g in zip(rows, guess_bars(rows))]
+
+
+def per_day(rows):
+    """같은 종목은 하루에 한 번만 센다(가장 이른 신호). 매시간 되풀이된 신호가 성적을 부풀리지 않게."""
+    out = {}
+    for r in sorted(rows, key=lambda r: r["at"]):
+        out.setdefault((r["id"], r["at"].date()), r)
+    return list(out.values())
 
 
 def _closes(daily):
@@ -90,16 +102,12 @@ def report(log_path, daily, market):
     scored = score(items, daily, market)
     overall = []
     for h in HORIZONS:
-        uniq = {}
-        for r in scored:
-            if r["h"] == h: uniq.setdefault((r["id"], r["at"]), r)
-        overall.append((h, summarize(list(uniq.values()))))
+        overall.append((h, summarize(per_day([r for r in scored if r["h"] == h]))))
     rules = []
     for tf, idea in sorted({(r["tf"], r["idea"]) for r in scored}):
         for h in HORIZONS:
-            uniq = {(r["id"], r["at"]): r for r in scored if (r["tf"], r["idea"], r["h"]) == (tf, idea, h)}
-            s = summarize(list(uniq.values()))
+            s = summarize(per_day([r for r in scored if (r["tf"], r["idea"], r["h"]) == (tf, idea, h)]))
             if s: rules.append({"tf": tf, "idea": idea, "h": h, **s, "verdict": verdict(s)})
     first = min((i["at"] for i in items), default=None)
-    return {"overall": overall, "rules": rules, "logged": len({(i["id"], i["at"]) for i in items}),
+    return {"overall": overall, "rules": rules, "logged": len(per_day(items)),
             "first": first, "missing": sorted({i["id"] for i in items} - set(daily))}

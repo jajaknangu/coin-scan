@@ -16,7 +16,7 @@ MIN_BARS = 150
 COST = {"코인": {"fee": 0.0005, "slippage": 0.001},
         "주식": {"fee": 0.00015, "tax_sell": 0.0018, "slippage": 0.001},
         "ETF": {"fee": 0.00015, "slippage": 0.0005}}
-ANN = {("코인", "1d"): 365, ("코인", "4h"): 2190, ("주식", "1d"): 252, ("주식", "4h"): 504,
+ANN = {("코인", "1d"): 365, ("코인", "4h"): 2190, ("코인", "1h"): 8760, ("주식", "1d"): 252, ("주식", "4h"): 504,
        ("ETF", "1d"): 252, ("ETF", "4h"): 504}
 GRADE = {"통과": 0, "표본부족": 1, "미달": 2}
 
@@ -63,10 +63,12 @@ def stale(df, days):
 def process_coin(sym):
     d = md.coin_candles(sym["id"], "1d")
     if stale(d, 3) or not liquid(sym, d): return None
-    r = {**sym, "value": float(d["value"].tail(20).mean()), "d": analyze(sym, d, "1d"), "h": None,
+    r = {**sym, "value": float(d["value"].tail(20).mean()), "d": analyze(sym, d, "1d"), "h": None, "h1": None,
          "bars": d[["date", "close"]]}
     h = md.coin_candles(sym["id"], "4h", 1200)
     if not stale(h, 2) and len(h) >= MIN_BARS: r["h"] = analyze(sym, h, "4h")
+    h1 = md.coin_candles(sym["id"], "1h", 1200)
+    if not stale(h1, 2) and len(h1) >= MIN_BARS: r["h1"] = analyze(sym, h1, "1h")
     return r
 
 
@@ -114,15 +116,18 @@ def add_stock_4h(rows, cap=150):
 def candidates(rows):
     out = []
     for r in rows:
-        d, h = r["d"], r["h"]
-        hf = h["fresh"] if h and d["up"] else {}          # 4시간봉 신호는 일봉이 상승일 때만
-        if not d["fresh"] and not hf: continue
-        why = [("일봉", k, c) for k, c in d["fresh"].items()] + [("4시간", k, c) for k, c in hf.items()]
-        best = min(why, key=lambda w: (GRADE[w[2]["grade"]], -w[2]["trades"]))
+        d, h, h1 = r["d"], r["h"], r.get("h1")
+        why = [("일봉", d, k, c) for k, c in d["fresh"].items()]
+        if d["up"]:                                       # 4시간·1시간 신호는 일봉이 상승일 때만
+            for tf, x in (("4시간", h), ("1시간", h1)):
+                if x: why += [(tf, x, k, c) for k, c in x["fresh"].items()]
+        if not why: continue
+        best = min(why, key=lambda w: (GRADE[w[3]["grade"]], -w[3]["trades"]))
+        last = why[-1][1]                                 # 가장 짧은 봉의 값이 가장 최근
         cats = sorted({IDEAS[k][0] for k in d["on"]})
-        out.append({"id": r["id"], "name": r["name"], "market": r["market"], "value": r["value"], "close": (h or d)["close"] if hf else d["close"],
-                    "asof": h["asof"] if hf else d["asof"], "up": d["up"], "cats": cats, "grade": best[2]["grade"],
-                    "why": [{"tf": t, "idea": k, **c} for t, k, c in why]})
+        out.append({"id": r["id"], "name": r["name"], "market": r["market"], "value": r["value"], "close": last["close"],
+                    "asof": last["asof"], "up": d["up"], "cats": cats, "grade": best[3]["grade"],
+                    "why": [{"tf": t, "idea": k, "asof": x["asof"], "close": x["close"], **c} for t, x, k, c in why]})
     return sorted(out, key=lambda c: (GRADE[c["grade"]], -len(c["cats"]), -len(c["why"]), -c["value"]))
 
 
@@ -130,9 +135,9 @@ def scoreboard(rows):
     """아이디어별 성적: 완료 거래 10회 이상인 종목 가운데 보유보다 나았던 비율."""
     out = []
     for market in ("코인", "주식", "ETF"):
-        for tf, key in (("일봉", "d"), ("4시간", "h")):
+        for tf, key in (("일봉", "d"), ("4시간", "h"), ("1시간", "h1")):
             for idea in IDEAS:
-                s = [r[key]["stats"][idea] for r in rows if r["market"] == market and r[key]]
+                s = [r[key]["stats"][idea] for r in rows if r["market"] == market and r.get(key)]
                 s = [x for x in s if x["trades"] >= 10]
                 if len(s) < 5: continue
                 out.append({"market": market, "tf": tf, "idea": idea, "n": len(s),
@@ -143,22 +148,38 @@ def scoreboard(rows):
     return sorted(out, key=lambda x: (x["market"], x["tf"], -x["plus"], -x["beat"]))
 
 
+LOG_COLS = ["logged_at", "id", "name", "asof", "close", "tf", "idea", "grade", "bar"]
+
+
+def upgrade_log(path):
+    """예전 기록에는 asof 가 어느 봉인지(bar) 없다. 한 번만 채워 넣는다."""
+    with open(path, encoding="utf-8-sig", newline="") as fp:
+        rd = csv.DictReader(fp)
+        if "bar" in rd.fieldnames: return
+        rows = list(rd)
+    for r, b in zip(rows, track.guess_bars(rows)): r["bar"] = b
+    with open(path, "w", encoding="utf-8-sig", newline="") as fp:
+        w = csv.DictWriter(fp, LOG_COLS); w.writeheader(); w.writerows(rows)
+
+
 def save_log(cands, path):
-    """후보를 날짜별로 남긴다. 나중에 실제로 어떻게 됐는지 대조하기 위한 기록."""
+    """신호를 봉별로 남긴다. 나중에 실제로 어떻게 됐는지 대조하기 위한 기록."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     new = not os.path.exists(path)
     old = set()
     if not new:
+        upgrade_log(path)
         with open(path, encoding="utf-8-sig", newline="") as fp:
             old = {(r["id"], r["asof"], r["tf"], r["idea"]) for r in csv.DictReader(fp)}
     with open(path, "a", encoding="utf-8-sig" if new else "utf-8", newline="") as fp:
         w = csv.writer(fp)
-        if new: w.writerow(["logged_at", "id", "name", "asof", "close", "tf", "idea", "grade"])
+        if new: w.writerow(LOG_COLS)
         now = dt.datetime.now(md.KST).isoformat(timespec="seconds")
         for c in cands:
             for y in c["why"]:
-                if (c["id"], c["asof"], y["tf"], y["idea"]) not in old:
-                    w.writerow([now, c["id"], c["name"], c["asof"], c["close"], y["tf"], y["idea"], y["grade"]])
+                if (c["id"], y["asof"], y["tf"], y["idea"]) not in old:
+                    w.writerow([now, c["id"], c["name"], y["asof"], y["close"], y["tf"], y["idea"], y["grade"],
+                                {"일봉": "1d", "4시간": "4h", "1시간": "1h"}[y["tf"]]])
 
 
 def btc_state(rows):
@@ -198,7 +219,8 @@ def demo_rows(n=40):
     for i in range(n):
         m = ("코인", "주식", "ETF")[i % 3]
         s = {"id": f"DEMO{i:02d}", "name": f"합성{i:02d}", "market": m}
-        rows.append({**s, "value": 5e9, "d": analyze(s, synthetic(i), "1d"), "h": analyze(s, synthetic(i + 500, freq="4h"), "4h")})
+        rows.append({**s, "value": 5e9, "d": analyze(s, synthetic(i), "1d"), "h": analyze(s, synthetic(i + 500, freq="4h"), "4h"),
+                     "h1": analyze(s, synthetic(i + 900, freq="h"), "1h")})
     return rows
 
 
