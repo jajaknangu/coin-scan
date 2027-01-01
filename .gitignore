@@ -2,3 +2,4 @@ __pycache__/
 scan_reports/
 last_scan.txt
 site/
+paper/*.csv
