@@ -22,6 +22,8 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: main          # 다시 실행해도 최신 기록 위에 덧붙인다
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
