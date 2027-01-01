@@ -1,0 +1,227 @@
+"""전 종목 훑기: 일봉 방향 + 4시간봉 시점. 주문 기능 없음. 결과는 '살펴볼 후보'이며 매수 추천이 아니다.
+사용: python scan.py [--market all|coin|stock] [--limit N] [--demo]"""
+import argparse, csv, datetime as dt, json, os, sys, time
+from concurrent.futures import ThreadPoolExecutor
+import numpy as np
+import pandas as pd
+import market_data as md
+from backtest import run_positions
+from ideas import IDEAS, signals, trend_up, fresh
+from scan_report import write_scan
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+MIN_VALUE = {"코인": 1e9, "주식": 3e9, "ETF": 1e9}      # 최근 20일 평균 하루 거래대금(원)
+MIN_BARS = 150
+COST = {"코인": {"fee": 0.0005, "slippage": 0.001},
+        "주식": {"fee": 0.00015, "tax_sell": 0.0018, "slippage": 0.001},
+        "ETF": {"fee": 0.00015, "slippage": 0.0005}}
+ANN = {("코인", "1d"): 365, ("코인", "4h"): 2190, ("주식", "1d"): 252, ("주식", "4h"): 504,
+       ("ETF", "1d"): 252, ("ETF", "4h"): 504}
+GRADE = {"통과": 0, "표본부족": 1, "미달": 2}
+
+
+def check(df, pos, market, tf):
+    """과거에 그냥 보유보다 나았는가. 전체와 뒤 절반 모두 앞서고 낙폭도 작아야 통과."""
+    s = df.iloc[100:].reset_index(drop=True)              # 지표 준비 구간 제외
+    p = np.asarray(pos)[100:]
+    ann, cost = ANN[(market, tf)], COST[market]
+    m, _ = run_positions(s, p, cost, ann)
+    hold, _ = run_positions(s, np.ones(len(s)), cost, ann)
+    half = len(s) // 2
+    s2 = s.iloc[half:].reset_index(drop=True)
+    m2, _ = run_positions(s2, p[half:], cost, ann)
+    h2, _ = run_positions(s2, np.ones(len(s2)), cost, ann)
+    n = m["완료거래"]
+    if n < 10: g = "표본부족"
+    elif m["총수익률"] > max(hold["총수익률"], 0) and m["MDD"] >= hold["MDD"] and m2["총수익률"] > h2["총수익률"]: g = "통과"
+    else: g = "미달"
+    return {"grade": g, "trades": n, "ret": float(m["총수익률"]), "hold": float(hold["총수익률"]),
+            "mdd": float(m["MDD"]), "win": None if np.isnan(m["승률"]) else float(m["승률"])}
+
+
+def analyze(sym, df, tf):
+    """한 종목·한 주기. 반환: 상태와 신호별 점검 결과."""
+    pos = signals(df)
+    out = {"on": [k for k, p in pos.items() if p[-1] == 1], "up": trend_up(df), "fresh": {},
+           "stats": {}, "close": float(df["close"].iloc[-1]), "asof": str(df["date"].iloc[-1])[:16]}
+    for k, p in pos.items():
+        c = check(df, p, sym["market"], tf)
+        out["stats"][k] = c
+        if fresh(p): out["fresh"][k] = c
+    return out
+
+
+def liquid(sym, daily):
+    return len(daily) >= MIN_BARS and daily["value"].tail(20).mean() >= MIN_VALUE[sym["market"]]
+
+
+def stale(df, days):
+    return df.empty or (dt.datetime.now() - df["date"].iloc[-1]).days > days
+
+
+def process_coin(sym):
+    d = md.coin_candles(sym["id"], "1d")
+    if stale(d, 3) or not liquid(sym, d): return None
+    r = {**sym, "value": float(d["value"].tail(20).mean()), "d": analyze(sym, d, "1d"), "h": None}
+    h = md.coin_candles(sym["id"], "4h", 1200)
+    if not stale(h, 2) and len(h) >= MIN_BARS: r["h"] = analyze(sym, h, "4h")
+    return r
+
+
+def process_stock(sym):
+    start = (dt.date.today() - dt.timedelta(days=365 * 6)).isoformat()
+    d = md.stock_daily(sym["id"], start)
+    if stale(d, 12) or not liquid(sym, d): return None
+    return {**sym, "value": float(d["value"].tail(20).mean()), "d": analyze(sym, d, "1d"), "h": None,
+            "daily_close": d[["date", "close"]].tail(800)}
+
+
+def run_all(symbols, fn, workers, label):
+    res, errors, t0 = [], [], time.time()
+    def safe(s):
+        try:
+            return s, fn(s), None
+        except Exception as e:                            # 한 종목 실패가 전체를 멈추지 않게
+            return s, None, type(e).__name__
+    with ThreadPoolExecutor(workers) as ex:
+        for i, (s, r, err) in enumerate(ex.map(safe, symbols), 1):
+            if err: errors.append((s["id"], err))
+            elif r: res.append(r)
+            if i % 50 == 0 or i == len(symbols):
+                print(f"  {label} {i}/{len(symbols)} (대상 {len(res)}, 실패 {len(errors)}, {time.time() - t0:.0f}초)", flush=True)
+    return res, errors
+
+
+def add_stock_4h(rows, cap=150):
+    """일봉이 상승 흐름이거나 새 신호가 있는 주식·ETF만, 거래대금 큰 순으로 4시간봉을 붙인다."""
+    pick = sorted([r for r in rows if r["market"] != "코인" and (r["d"]["up"] or r["d"]["fresh"])], key=lambda r: -r["value"])[:cap]
+    fails = 0
+    for i, r in enumerate(pick, 1):
+        try:
+            h = md.stock_4h(r["id"], r["yf"])
+            if r.get("daily_close") is not None: h = md.align_close(h, r["daily_close"])
+            if not stale(h, 12) and len(h) >= MIN_BARS: r["h"] = analyze(r, h, "4h")
+        except Exception:
+            fails += 1
+        time.sleep(0.3)
+        if i % 25 == 0 or i == len(pick):
+            print(f"  주식 4시간봉 {i}/{len(pick)} (실패 {fails})", flush=True)
+    return len(pick), fails
+
+
+def candidates(rows):
+    out = []
+    for r in rows:
+        d, h = r["d"], r["h"]
+        hf = h["fresh"] if h and d["up"] else {}          # 4시간봉 신호는 일봉이 상승일 때만
+        if not d["fresh"] and not hf: continue
+        why = [("일봉", k, c) for k, c in d["fresh"].items()] + [("4시간", k, c) for k, c in hf.items()]
+        best = min(why, key=lambda w: (GRADE[w[2]["grade"]], -w[2]["trades"]))
+        cats = sorted({IDEAS[k][0] for k in d["on"]})
+        out.append({"id": r["id"], "name": r["name"], "market": r["market"], "value": r["value"], "close": (h or d)["close"] if hf else d["close"],
+                    "asof": h["asof"] if hf else d["asof"], "up": d["up"], "cats": cats, "grade": best[2]["grade"],
+                    "why": [{"tf": t, "idea": k, **c} for t, k, c in why]})
+    return sorted(out, key=lambda c: (GRADE[c["grade"]], -len(c["cats"]), -len(c["why"]), -c["value"]))
+
+
+def scoreboard(rows):
+    """아이디어별 성적: 완료 거래 10회 이상인 종목 가운데 보유보다 나았던 비율."""
+    out = []
+    for market in ("코인", "주식", "ETF"):
+        for tf, key in (("일봉", "d"), ("4시간", "h")):
+            for idea in IDEAS:
+                s = [r[key]["stats"][idea] for r in rows if r["market"] == market and r[key]]
+                s = [x for x in s if x["trades"] >= 10]
+                if len(s) < 5: continue
+                out.append({"market": market, "tf": tf, "idea": idea, "n": len(s),
+                            "beat": float(np.mean([x["ret"] > x["hold"] for x in s])),
+                            "plus": float(np.mean([x["ret"] > 0 for x in s])),
+                            "med": float(np.median([x["ret"] for x in s])),
+                            "hold_med": float(np.median([x["hold"] for x in s]))})
+    return sorted(out, key=lambda x: (x["market"], x["tf"], -x["plus"], -x["beat"]))
+
+
+def save_log(cands, path):
+    """후보를 날짜별로 남긴다. 나중에 실제로 어떻게 됐는지 대조하기 위한 기록."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    new = not os.path.exists(path)
+    old = set()
+    if not new:
+        with open(path, encoding="utf-8-sig", newline="") as fp:
+            old = {(r["id"], r["asof"], r["tf"], r["idea"]) for r in csv.DictReader(fp)}
+    with open(path, "a", encoding="utf-8-sig" if new else "utf-8", newline="") as fp:
+        w = csv.writer(fp)
+        if new: w.writerow(["logged_at", "id", "name", "asof", "close", "tf", "idea", "grade"])
+        now = dt.datetime.now(md.KST).isoformat(timespec="seconds")
+        for c in cands:
+            for y in c["why"]:
+                if (c["id"], c["asof"], y["tf"], y["idea"]) not in old:
+                    w.writerow([now, c["id"], c["name"], c["asof"], c["close"], y["tf"], y["idea"], y["grade"]])
+
+
+def synthetic(seed, n=900, freq="D"):
+    g = np.random.default_rng(seed)
+    c = 1000 * np.exp(np.cumsum(g.normal(0.0004, 0.025, n)))
+    o = np.r_[c[0], c[:-1]]
+    hi, lo = np.maximum(o, c) * (1 + g.random(n) * 0.012), np.minimum(o, c) * (1 - g.random(n) * 0.012)
+    v = g.lognormal(15, 0.6, n)
+    date = pd.date_range(end=pd.Timestamp.now().floor(freq), periods=n, freq=freq)
+    return pd.DataFrame({"date": date, "open": o, "high": hi, "low": lo, "close": c, "volume": v, "value": c * v})
+
+
+def demo_rows(n=40):
+    rows = []
+    for i in range(n):
+        m = ("코인", "주식", "ETF")[i % 3]
+        s = {"id": f"DEMO{i:02d}", "name": f"합성{i:02d}", "market": m}
+        rows.append({**s, "value": 5e9, "d": analyze(s, synthetic(i), "1d"), "h": analyze(s, synthetic(i + 500, freq="4h"), "4h")})
+    return rows
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--market", choices=["all", "coin", "stock"], default="all")
+    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--demo", action="store_true")
+    ap.add_argument("--leverage", action="store_true", help="레버리지·인버스 ETF 포함")
+    a = ap.parse_args(argv)
+    notes, rows, t0 = [], [], time.time()
+    if a.demo:
+        rows = demo_rows(); notes.append("합성 데이터 시험 — 결과 해석 금지")
+    else:
+        jobs = []
+        if a.market != "stock": jobs.append(("코인", md.coin_list, process_coin, 1))
+        if a.market != "coin": jobs.append(("주식·ETF", lambda: md.stock_list(a.leverage), process_stock, 6))
+        for label, lister, fn, workers in jobs:
+            try:
+                syms = lister()
+            except Exception as e:
+                notes.append(f"⚠ {label} 종목 목록 수집 실패({type(e).__name__}) — 이번 결과에 없음"); continue
+            if a.limit: syms = syms[:a.limit]
+            print(f"{label} {len(syms)}종목 수집 시작", flush=True)
+            got, errors = run_all(syms, fn, workers, label)
+            rows += got
+            notes.append(f"{label}: 목록 {len(syms)} · 거래대금·기간 기준 통과 {len(got)} · 수집 실패 {len(errors)}")
+            if syms and len(errors) > 0.2 * len(syms):
+                notes.append(f"⚠ {label} 수집 실패가 20%를 넘음 — 후보가 빠졌을 수 있음 (예: {errors[:3]})")
+        if a.market != "coin" and rows:
+            n, f = add_stock_4h(rows)
+            notes.append(f"주식·ETF 4시간봉: {n}종목 시도, 실패 {f} (야후 1시간봉을 묶은 값)")
+    if not rows:
+        print("수집된 종목이 없습니다.", *notes, sep="\n"); return 1
+    cands, board = candidates(rows), scoreboard(rows)
+    stamp = dt.datetime.now(md.KST).strftime("%Y%m%d_%H%M%S") + ("_DEMO" if a.demo else "")
+    os.makedirs(os.path.join(BASE, "scan_reports"), exist_ok=True)
+    path = os.path.join(BASE, "scan_reports", f"scan_{stamp}.html")
+    write_scan(path, cands, board, notes, len(rows))
+    with open(path[:-5] + ".json", "w", encoding="utf-8") as fp:
+        json.dump({"notes": notes, "n": len(rows), "candidates": cands, "scoreboard": board}, fp, ensure_ascii=False)
+    if not a.demo: save_log(cands, os.path.join(BASE, "paper", "candidates.csv"))
+    with open(os.path.join(BASE, "last_scan.txt"), "w", encoding="utf-8") as fp: fp.write(path)
+    print(*notes, sep="\n")
+    print(f"후보 {len(cands)}개 · {time.time() - t0:.0f}초\n보고서: {path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

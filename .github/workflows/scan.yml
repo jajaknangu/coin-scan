@@ -1,0 +1,46 @@
+name: coin-scan
+on:
+  schedule:
+    - cron: "10 0,4,8,12,16,20 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ["paper/**", "README.md"]
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: coin-scan
+  cancel-in-progress: false
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: 업비트 연결 확인
+        run: python -c "import requests; r=requests.get('https://api.upbit.com/v1/market/all', timeout=20); print(r.status_code); r.raise_for_status()"
+      - name: 코인 훑기
+        run: python scan.py --market coin
+      - name: 화면 준비
+        run: mkdir -p site && cp "$(cat last_scan.txt)" site/index.html
+      - name: 후보 기록 저장
+        run: |
+          git config user.name "coin-scan"
+          git config user.email "actions@users.noreply.github.com"
+          git add paper/candidates.csv
+          git diff --cached --quiet || (git commit -m "후보 기록" && git pull --rebase && git push)
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
