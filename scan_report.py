@@ -2,6 +2,7 @@
 import datetime as dt, html, json
 from ideas import IDEAS, CATS
 from market_data import KST
+from track import MIN_N
 
 CSS = """body{font-family:'Malgun Gothic',sans-serif;margin:0;background:#f4f5f2;color:#222}main{max-width:1180px;margin:auto;padding:20px}
 h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:28px 0 8px}small,.m{color:#666}
@@ -11,6 +12,7 @@ input{padding:6px 10px;border:1px solid #bbb;border-radius:6px}
 table{border-collapse:collapse;width:100%;background:#fff;font-size:13px}th,td{border-bottom:1px solid #e4e4e4;padding:7px 8px;text-align:left;vertical-align:top}
 th{background:#e9ede7;position:sticky;top:0}.g0{color:#0a7d3c;font-weight:bold}.g1{color:#8a6d00}.g2{color:#a33}.n{text-align:right}
 .wrap{overflow-x:auto}
+.new{background:#c8642d;color:#fff;border-radius:4px;font-size:10px;padding:1px 5px;margin-left:4px}td a{color:inherit}a.tv{color:#145046;font-size:11px}
 @media(max-width:700px){main{padding:12px}#c thead{display:none}#c,#c tbody,#c tr,#c td{display:block}
 #c{background:none}#c tr{background:#fff;border-radius:8px;margin:0 0 10px;padding:8px 0}#c td{border:0;text-align:left;padding:3px 12px}
 #c td:first-child{display:none}#c td br{display:none}#c td small{margin-left:6px}#c td:last-child br{display:block}#c td:last-child small{display:block;margin:0 0 6px}
@@ -25,7 +27,41 @@ pct = lambda x: "-" if x is None else (f"{x * 100:.1f}%" if 0 < abs(x) < 0.01 el
 price = lambda x: f"{x:,.0f}" if x >= 1000 else f"{x:,.4g}"
 
 
-def write_scan(path, cands, board, notes, n_rows):
+sign = lambda x: "-" if x is None else f"{round(x * 100, 1) + 0.0:+.1f}%"
+
+
+def name_cell(c, new):
+    """종목명을 누르면 업비트, '차트'는 트레이딩뷰."""
+    badge = "<span class=new>NEW</span>" if c["id"] in new else ""
+    if not c["id"].startswith("KRW-"):
+        return f"<b>{e(c['name'])}</b>{badge}<br><small>{e(c['id'])}</small>"
+    up = f"https://upbit.com/exchange?code=CRIX.UPBIT.{e(c['id'])}"
+    tv = f"https://www.tradingview.com/chart/?symbol=UPBIT%3A{e(c['id'][4:])}KRW"
+    return (f"<a href='{up}' target=_blank rel=noopener><b>{e(c['name'])}</b></a>{badge}<br><small>{e(c['id'])} · "
+            f"<a class=tv href='{tv}' target=_blank rel=noopener>트레이딩뷰</a></small>")
+
+
+def btc_box(b):
+    if not b: return ""
+    state = "<b class=g0>상승 흐름</b>" if b["up"] else "<b class=g2>상승 흐름 아님</b> — 아래 신호는 더 조심해서 보십시오"
+    return f"<div class=box>비트코인(일봉): {state} <small>· {price(b['close'])}원 · 7일 {sign(b['d7'])} · 30일 {sign(b['d30'])}</small></div>"
+
+
+def perf_section(p):
+    if not p: return ""
+    cells = lambda s: (f"<td class=n>{s['n']}</td><td class=n>{sign(s['med'])}</td><td class=n>{pct(s['plus'])}</td>"
+                       f"<td class=n>{sign(s['vs_btc'])}</td><td class=n>{sign(s['vs_mkt'])}</td><td class=n>{pct(s['beat_mkt'])}</td>")
+    head = "<th>건수</th><th>수익 중앙값</th><th>수익 난 비율</th><th>비트코인 대비</th><th>코인 전체 대비</th><th>전체를 이긴 비율</th>"
+    body = "".join(f"<tr><td>{h}일 뒤</td>{cells(s) if s else '<td colspan=6 class=m>아직 기간이 안 찼습니다</td>'}</tr>" for h, s in p["overall"])
+    first = f" · 첫 기록 {p['first'].strftime('%Y-%m-%d')}" if p["first"] is not None else ""
+    gone = f" · 시세를 못 받아 빠진 종목 {len(p['missing'])}개({e(', '.join(p['missing']))})" if p["missing"] else ""
+    rules = "".join(f"<tr><td>{e(r['tf'])}</td><td><b>{e(r['idea'])}</b></td><td>{r['h']}일</td>{cells(r)}<td>{e(r['verdict'])}</td></tr>" for r in p["rules"])
+    rules = (f"<h2>규칙별 실제 성과</h2><div class=m>{MIN_N}건이 안 되면 '판단 보류'입니다.  20건을 넘어도 차이가 작으면 우연일 수 있습니다.</div><div class=wrap><table><thead><tr><th>봉</th><th>아이디어</th><th>기간</th>{head}<th>판단</th></tr></thead><tbody>{rules}</tbody></table></div>") if rules else ""
+    return (f"<h2>후보 성과 추적</h2><div class=m>목록에 오른 뒤 실제로 어떻게 됐는지. 왕복 비용 0.3%를 뺀 값이며, 기록가는 그 봉의 종가라 화면을 보고 산 가격과 다를 수 있습니다. "
+            f"기록 {p['logged']}건{first}{gone}</div><div class=wrap><table><thead><tr><th>기간</th>{head}</tr></thead><tbody>{body}</tbody></table></div>{rules}")
+
+
+def write_scan(path, cands, board, notes, n_rows, new=(), btc=None, perf=None):
     now = dt.datetime.now(KST).strftime("%Y-%m-%d %H:%M")
     body = []
     for c in cands:
@@ -33,7 +69,7 @@ def write_scan(path, cands, board, notes, n_rows):
             f"<span class=g{('통과', '표본부족', '미달').index(w['grade'])}>{e(w['grade'])}</span> {e(w['tf'])} · {e(w['idea'])} "
             f"<small>(거래 {w['trades']}회, 전략 {pct(w['ret'])} / 보유 {pct(w['hold'])}, 최대낙폭 {pct(w['mdd'])})</small>" for w in c["why"])
         body.append(
-            f"<tr data-m='{e(c['market'])}' data-g='{e(c['grade'])}'><td>{e(c['market'])}</td><td><b>{e(c['name'])}</b><br><small>{e(c['id'])}</small></td>"
+            f"<tr data-m='{e(c['market'])}' data-g='{e(c['grade'])}'><td>{e(c['market'])}</td><td>{name_cell(c, new)}</td>"
             f"<td class=n>{price(c['close'])}<br><small>{e(c['asof'])}</small></td><td class=n>{c['value'] / 1e8:,.0f}억</td>"
             f"<td>{'상승' if c['up'] else '아님'}<br><small>{len(c['cats'])}/{len(CATS)} {e(' '.join(c['cats']))}</small></td><td>{why}</td></tr>")
     rows = "".join(
@@ -49,9 +85,11 @@ def write_scan(path, cands, board, notes, n_rows):
 <div class=box><b>읽는 법.</b> 이 목록은 <b>살펴볼 후보</b>이며 매수 추천이 아닙니다. 일봉에서 새 신호가 나왔거나, 일봉이 상승 흐름인데 4시간봉에 새 신호가 나온 종목입니다.
 <b class=g0>통과</b>=완료 거래 10회 이상이고 전체·뒤 절반 모두 그냥 보유보다 나았으며 낙폭이 작음. <span class=g1>표본부족</span>=거래 10회 미만. <span class=g2>미달</span>=나머지.<br>
 <small>수천 종목에 11개 규칙을 대면 우연히 좋아 보이는 것이 나옵니다. 통과도 미래를 보장하지 않습니다. 상장폐지 종목은 빠져 있어 과거 성적이 실제보다 좋게 보일 수 있습니다.</small></div>
+{btc_box(btc)}
 <p>{tabs} <button onclick="only(this)">통과만</button> <input id=q placeholder="종목·아이디어 검색" oninput="f()"> <span id=cnt class=m></span></p>
 <div class=wrap><table id=c><thead><tr><th>시장</th><th>종목</th><th>종가</th><th>거래대금(20일 평균)</th><th>일봉 흐름·동의 갈래</th><th>걸린 이유와 점검 결과</th></tr></thead><tbody>{''.join(body)}</tbody></table></div>
-<h2>거래 아이디어 성적표</h2><div class=m>완료 거래 10회 이상인 종목만 집계. '플러스'는 수익이 난 종목 비율, '보유 이김'은 그냥 보유보다 나았던 비율. 하락장에서는 쉬기만 해도 보유를 이기므로 두 칸을 함께 보십시오.</div>
+{perf_section(perf)}
+<h2>거래 아이디어 성적표(과거 재현)</h2><div class=m>완료 거래 10회 이상인 종목만 집계. '플러스'는 수익이 난 종목 비율, '보유 이김'은 그냥 보유보다 나았던 비율. 하락장에서는 쉬기만 해도 보유를 이기므로 두 칸을 함께 보십시오.</div>
 <div class=wrap><table><thead><tr><th>시장</th><th>봉</th><th>갈래</th><th>아이디어</th><th>종목 수</th><th>플러스</th><th>보유 이김</th><th>수익 중앙값</th><th>보유 중앙값</th></tr></thead><tbody>{rows}</tbody></table></div>
 <h2>수집 상태</h2><div class=box>{'<br>'.join(e(n) for n in notes)}</div></main><script>{JS}</script></body></html>"""
     with open(path, "w", encoding="utf-8") as fp:

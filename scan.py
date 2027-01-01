@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pandas as pd
 import market_data as md
+import marks, track
 from backtest import run_positions
 from ideas import IDEAS, signals, trend_up, fresh
 from scan_report import write_scan
@@ -62,7 +63,8 @@ def stale(df, days):
 def process_coin(sym):
     d = md.coin_candles(sym["id"], "1d")
     if stale(d, 3) or not liquid(sym, d): return None
-    r = {**sym, "value": float(d["value"].tail(20).mean()), "d": analyze(sym, d, "1d"), "h": None}
+    r = {**sym, "value": float(d["value"].tail(20).mean()), "d": analyze(sym, d, "1d"), "h": None,
+         "bars": d[["date", "close"]]}
     h = md.coin_candles(sym["id"], "4h", 1200)
     if not stale(h, 2) and len(h) >= MIN_BARS: r["h"] = analyze(sym, h, "4h")
     return r
@@ -159,6 +161,28 @@ def save_log(cands, path):
                     w.writerow([now, c["id"], c["name"], c["asof"], c["close"], y["tf"], y["idea"], y["grade"]])
 
 
+def btc_state(rows):
+    """비트코인 일봉 흐름. 후보를 읽을 때의 배경이며 점검 결과에는 쓰지 않는다."""
+    r = next((r for r in rows if r["id"] == "KRW-BTC"), None)
+    if r is None or len(r["bars"]) < 31: return None
+    c = r["bars"]["close"]
+    return {"up": r["d"]["up"], "close": float(c.iloc[-1]), "d7": float(c.iloc[-1] / c.iloc[-8] - 1),
+            "d30": float(c.iloc[-1] / c.iloc[-31] - 1)}
+
+
+def performance(rows, log_path):
+    """기록된 후보의 이후 성과. 지금 대상에서 빠진 종목은 따로 받아 온다."""
+    market = {r["id"]: r["bars"] for r in rows if r["market"] == "코인"}
+    daily = dict(market)
+    for i in sorted({x["id"] for x in track.load_log(log_path)} - set(daily)):
+        try:
+            d = md.coin_candles(i, "1d", 400)
+            if not d.empty: daily[i] = d
+        except Exception:
+            pass                                          # 상장폐지 등. '조회 불가'로 표시된다
+    return track.report(log_path, daily, market)
+
+
 def synthetic(seed, n=900, freq="D"):
     g = np.random.default_rng(seed)
     c = 1000 * np.exp(np.cumsum(g.normal(0.0004, 0.025, n)))
@@ -213,10 +237,21 @@ def main(argv=None):
     stamp = dt.datetime.now(md.KST).strftime("%Y%m%d_%H%M%S") + ("_DEMO" if a.demo else "")
     os.makedirs(os.path.join(BASE, "scan_reports"), exist_ok=True)
     path = os.path.join(BASE, "scan_reports", f"scan_{stamp}.html")
-    write_scan(path, cands, board, notes, len(rows))
+    extra = {}
+    if not a.demo:
+        log = os.path.join(BASE, "paper", "candidates.csv")
+        save_log(cands, log)
+        coins = [c["id"] for c in cands if c["market"] == "코인"]
+        if coins:
+            extra["new"] = marks.new_ids(coins, os.path.join(BASE, "paper", "last.json"))
+        extra["btc"] = btc_state(rows)
+        try:
+            extra["perf"] = performance(rows, log)
+        except Exception as e:                            # 채점 실패가 후보 화면을 막지 않게
+            notes.append(f"⚠ 성과 추적 실패({type(e).__name__})")
+    write_scan(path, cands, board, notes, len(rows), **extra)
     with open(path[:-5] + ".json", "w", encoding="utf-8") as fp:
         json.dump({"notes": notes, "n": len(rows), "candidates": cands, "scoreboard": board}, fp, ensure_ascii=False)
-    if not a.demo: save_log(cands, os.path.join(BASE, "paper", "candidates.csv"))
     with open(os.path.join(BASE, "last_scan.txt"), "w", encoding="utf-8") as fp: fp.write(path)
     print(*notes, sep="\n")
     print(f"후보 {len(cands)}개 · {time.time() - t0:.0f}초\n보고서: {path}")

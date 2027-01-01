@@ -4,3 +4,8 @@
 - 실행: Actions 탭 → coin-scan → Run workflow
 - 예약: 한국시간 01:10, 05:10, 09:10, 13:10, 17:10, 21:10 (늦어질 수 있음)
 - 기록: paper/candidates.csv
+
+## 성과 추적
+- 화면 아래에 후보의 3·7·30일 뒤 수익률을 비트코인, 전체 코인과 비교해 보여 줍니다(track.py).
+- 규칙별 20건이 안 되면 판단하지 않습니다.
+- 시험: python test_track.py
