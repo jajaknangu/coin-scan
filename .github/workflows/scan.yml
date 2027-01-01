@@ -30,23 +30,16 @@ jobs:
       - run: pip install -r requirements.txt
       - name: 업비트 연결 확인
         run: python -c "import requests; r=requests.get('https://api.upbit.com/v1/market/all', timeout=20); print(r.status_code); r.raise_for_status()"
-      - name: 잠긴 기록 풀기
-        run: python lock.py restore
-        env:
-          SCAN_PASSWORD: ${{ secrets.SCAN_PASSWORD }}
       - name: 코인 훑기
         run: python scan.py --market coin
-      - name: 화면과 기록 잠그기
-        run: python lock.py seal
-        env:
-          SCAN_PASSWORD: ${{ secrets.SCAN_PASSWORD }}
+      - name: 화면 준비
+        run: mkdir -p site && cp "$(cat last_scan.txt)" site/index.html
       - name: 후보 기록 저장
         run: |
           git config user.name "coin-scan"
           git config user.email "actions@users.noreply.github.com"
-          git rm --cached --ignore-unmatch -q paper/candidates.csv
-          git add paper/candidates.enc
-          git diff --cached --quiet || (git commit -q -m "후보 기록" && git pull --rebase --autostash && git push)
+          git add paper/candidates.csv
+          git diff --cached --quiet || (git commit -m "후보 기록" && git pull --rebase && git push)
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:
