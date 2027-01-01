@@ -13,18 +13,20 @@ from scan_report import write_scan
 BASE = os.path.dirname(os.path.abspath(__file__))
 MIN_VALUE = {"코인": 1e9, "주식": 3e9, "ETF": 1e9}      # 최근 20일 평균 하루 거래대금(원)
 MIN_BARS = 150
+WEEK_BARS, WEEK_WARM = 100, 60              # 주봉은 쌓인 봉이 적어 따로 잡는다
 COST = {"코인": {"fee": 0.0005, "slippage": 0.001},
         "주식": {"fee": 0.00015, "tax_sell": 0.0018, "slippage": 0.001},
         "ETF": {"fee": 0.00015, "slippage": 0.0005}}
-ANN = {("코인", "1d"): 365, ("코인", "4h"): 2190, ("코인", "1h"): 8760, ("주식", "1d"): 252, ("주식", "4h"): 504,
+ANN = {("코인", "1d"): 365, ("코인", "4h"): 2190, ("코인", "1h"): 8760, ("코인", "1w"): 52, ("주식", "1d"): 252, ("주식", "4h"): 504,
        ("ETF", "1d"): 252, ("ETF", "4h"): 504}
 GRADE = {"통과": 0, "표본부족": 1, "미달": 2}
 
 
 def check(df, pos, market, tf):
     """과거에 그냥 보유보다 나았는가. 전체와 뒤 절반 모두 앞서고 낙폭도 작아야 통과."""
-    s = df.iloc[100:].reset_index(drop=True)              # 지표 준비 구간 제외
-    p = np.asarray(pos)[100:]
+    warm = WEEK_WARM if tf == "1w" else 100
+    s = df.iloc[warm:].reset_index(drop=True)             # 지표 준비 구간 제외
+    p = np.asarray(pos)[warm:]
     ann, cost = ANN[(market, tf)], COST[market]
     m, _ = run_positions(s, p, cost, ann)
     hold, _ = run_positions(s, np.ones(len(s)), cost, ann)
@@ -42,7 +44,7 @@ def check(df, pos, market, tf):
 
 def analyze(sym, df, tf):
     """한 종목·한 주기. 반환: 상태와 신호별 점검 결과."""
-    pos = signals(df)
+    pos = signals(df, WEEK_WARM if tf == "1w" else 100)
     out = {"on": [k for k, p in pos.items() if p[-1] == 1], "up": trend_up(df), "fresh": {},
            "stats": {}, "close": float(df["close"].iloc[-1]), "asof": str(df["date"].iloc[-1])[:16]}
     for k, p in pos.items():
@@ -63,8 +65,10 @@ def stale(df, days):
 def process_coin(sym):
     d = md.coin_candles(sym["id"], "1d")
     if stale(d, 3) or not liquid(sym, d): return None
-    r = {**sym, "value": float(d["value"].tail(20).mean()), "d": analyze(sym, d, "1d"), "h": None, "h1": None,
+    r = {**sym, "value": float(d["value"].tail(20).mean()), "d": analyze(sym, d, "1d"), "h": None, "h1": None, "w": None,
          "bars": d[["date", "close"]]}
+    w = md.coin_candles(sym["id"], "1w", 600)
+    if not stale(w, 15) and len(w) >= WEEK_BARS: r["w"] = analyze(sym, w, "1w")
     h = md.coin_candles(sym["id"], "4h", 1200)
     if not stale(h, 2) and len(h) >= MIN_BARS: r["h"] = analyze(sym, h, "4h")
     h1 = md.coin_candles(sym["id"], "1h", 1200)
@@ -117,13 +121,15 @@ def candidates(rows):
     out = []
     for r in rows:
         d, h, h1 = r["d"], r["h"], r.get("h1")
-        why = [("일봉", d, k, c) for k, c in d["fresh"].items()]
+        w = r.get("w")
+        why = [("주봉", w, k, c) for k, c in w["fresh"].items()] if w else []
+        why += [("일봉", d, k, c) for k, c in d["fresh"].items()]
         if d["up"]:                                       # 4시간·1시간 신호는 일봉이 상승일 때만
             for tf, x in (("4시간", h), ("1시간", h1)):
                 if x: why += [(tf, x, k, c) for k, c in x["fresh"].items()]
         if not why: continue
         best = min(why, key=lambda w: (GRADE[w[3]["grade"]], -w[3]["trades"]))
-        last = why[-1][1]                                 # 가장 짧은 봉의 값이 가장 최근
+        last = d if why[-1][0] == "주봉" else why[-1][1]    # 가장 짧은 봉의 값이 가장 최근
         cats = sorted({IDEAS[k][0] for k in d["on"]})
         out.append({"id": r["id"], "name": r["name"], "market": r["market"], "value": r["value"], "close": last["close"],
                     "asof": last["asof"], "up": d["up"], "cats": cats, "grade": best[3]["grade"],
@@ -135,7 +141,7 @@ def scoreboard(rows):
     """아이디어별 성적: 완료 거래 10회 이상인 종목 가운데 보유보다 나았던 비율."""
     out = []
     for market in ("코인", "주식", "ETF"):
-        for tf, key in (("일봉", "d"), ("4시간", "h"), ("1시간", "h1")):
+        for tf, key in (("주봉", "w"), ("일봉", "d"), ("4시간", "h"), ("1시간", "h1")):
             for idea in IDEAS:
                 s = [r[key]["stats"][idea] for r in rows if r["market"] == market and r.get(key)]
                 s = [x for x in s if x["trades"] >= 10]
@@ -177,9 +183,11 @@ def save_log(cands, path):
         now = dt.datetime.now(md.KST).isoformat(timespec="seconds")
         for c in cands:
             for y in c["why"]:
-                if (c["id"], y["asof"], y["tf"], y["idea"]) not in old:
+                # 주봉은 마감 직후에만 기록한다. 며칠 지난 종가를 진입가로 잡으면 성적이 틀어진다
+                late = y["tf"] == "주봉" and (dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) - pd.Timestamp(y["asof"])).days >= 9
+                if not late and (c["id"], y["asof"], y["tf"], y["idea"]) not in old:
                     w.writerow([now, c["id"], c["name"], y["asof"], y["close"], y["tf"], y["idea"], y["grade"],
-                                {"일봉": "1d", "4시간": "4h", "1시간": "1h"}[y["tf"]]])
+                                {"주봉": "1w", "일봉": "1d", "4시간": "4h", "1시간": "1h"}[y["tf"]]])
 
 
 def btc_state(rows):
@@ -220,7 +228,8 @@ def demo_rows(n=40):
         m = ("코인", "주식", "ETF")[i % 3]
         s = {"id": f"DEMO{i:02d}", "name": f"합성{i:02d}", "market": m}
         rows.append({**s, "value": 5e9, "d": analyze(s, synthetic(i), "1d"), "h": analyze(s, synthetic(i + 500, freq="4h"), "4h"),
-                     "h1": analyze(s, synthetic(i + 900, freq="h"), "1h")})
+                     "h1": analyze(s, synthetic(i + 900, freq="h"), "1h"),
+                     "w": analyze(s, synthetic(i + 1300, n=300, freq="7D"), "1w")})
     return rows
 
 

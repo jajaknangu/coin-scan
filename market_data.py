@@ -32,12 +32,12 @@ def coin_list():
 
 def closed_coin(df, tf, now_utc=None):
     now_utc = now_utc or dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
-    span = {"1d": pd.Timedelta(days=1), "4h": pd.Timedelta(hours=4), "1h": pd.Timedelta(hours=1)}[tf]
+    span = {"1d": pd.Timedelta(days=1), "4h": pd.Timedelta(hours=4), "1h": pd.Timedelta(hours=1), "1w": pd.Timedelta(days=7)}[tf]
     return df[df["date"] + span <= now_utc].reset_index(drop=True)
 
 
 def coin_candles(symbol, tf, bars=1000):
-    url = f"{UPBIT}/candles/" + {"1d": "days", "4h": "minutes/240", "1h": "minutes/60"}[tf]
+    url = f"{UPBIT}/candles/" + {"1d": "days", "4h": "minutes/240", "1h": "minutes/60", "1w": "weeks"}[tf]
     rows, to = [], None
     while len(rows) < bars:
         p = {"market": symbol, "count": 200}

@@ -60,6 +60,21 @@ class Frames(unittest.TestCase):
         self.assertEqual([r["bar"] for r in rows], ["4h", "4h", "1d", "4h", "1h"])
 
 
+class Weekly(unittest.TestCase):
+    def test_price_from_daily_and_no_late_log(self):
+        import scan, datetime as dt
+        c = {"grade": "표본부족", "trades": 2, "ret": 0.1, "hold": 0, "mdd": -0.1, "win": 0.5}
+        st = lambda asof, px, f: {"fresh": {"UT봇": c} if f else {}, "up": False, "on": [], "close": px, "asof": asof}
+        old = (pd.Timestamp.now() - pd.Timedelta(days=13)).strftime("%Y-%m-%d 00:00")
+        new = (pd.Timestamp.now() - pd.Timedelta(days=7)).strftime("%Y-%m-%d 00:00")
+        for asof, logged in ((old, 0), (new, 1)):
+            out = scan.candidates([{"id": "X", "name": "x", "market": "코인", "value": 1, "d": st("2026-12-31 00:00", 5, False), "h": None, "w": st(asof, 9, True)}])
+            self.assertEqual((out[0]["close"], out[0]["why"][0]["tf"]), (5, "주봉"))   # 화면 값은 최신 일봉
+            p = os.path.join(tempfile.mkdtemp(), "c.csv"); scan.save_log(out, p)
+            self.assertEqual(len(track.load_log(p)), logged)
+        self.assertEqual(str(track.entries(track.load_log(p))[0]["at"]), str(pd.Timestamp(new) + pd.Timedelta(days=7)))
+
+
 class Marks(unittest.TestCase):
     def test_new(self):
         p = os.path.join(tempfile.mkdtemp(), "paper", "last.json")

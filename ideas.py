@@ -35,7 +35,7 @@ def trend_up(df):
     return bool(len(c) >= 60 and e20.iloc[-1] > e60.iloc[-1] and c.iloc[-1] > e60.iloc[-1])
 
 
-def signals(df):
+def signals(df, warm=100):
     df = df.reset_index(drop=True)
     c, h, l, v = df["close"], df["high"], df["low"], df["volume"]
     ema = lambda s, n: s.ewm(span=n, adjust=False).mean()
@@ -61,8 +61,8 @@ def signals(df):
         "UT봇": tv["TV-UT봇"],
         "켈트너 돌파": _hold(c > e20 + 1.5 * atr, c < e20),
     }
-    for k in out:                       # 준비 구간(100봉)은 신호 없음
-        out[k] = np.where(np.arange(len(df)) < 100, 0.0, out[k])
+    for k in out:                       # 준비 구간(warm 봉)은 신호 없음
+        out[k] = np.where(np.arange(len(df)) < warm, 0.0, out[k])
     return out
 
 

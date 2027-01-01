@@ -84,11 +84,11 @@ def write_scan(path, cands, board, notes, n_rows, new=(), btc=None, perf=None):
         f"<button class=mk onclick=\"pick(this,'{m}')\">{m}</button>" for m in markets)
     doc = f"""<!doctype html><html lang=ko><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>AI QUANT 훑기 {now}</title><style>{CSS}</style></head><body><main>
 <h1>JAJAKNAMU AI QUANT — 관심 후보 찾기</h1><div class=m>{now} (KST) · 마감된 봉만 사용 · 점검 대상 {n_rows}종목 · 후보 {len(cands)}개 중 점검 통과 {passed}개</div>
-<div class=box><b>읽는 법.</b> 이 목록은 <b>살펴볼 후보</b>이며 매수 추천이 아닙니다. 일봉에서 새 신호가 나왔거나, 일봉이 상승 흐름인데 4시간봉이나 1시간봉에 새 신호가 나온 종목입니다. 점검 기간은 일봉 약 2~3년, 4시간봉 약 200일, 1시간봉 약 50일입니다.
+<div class=box><b>읽는 법.</b> 이 목록은 <b>살펴볼 후보</b>이며 매수 추천이 아닙니다. 주봉이나 일봉에서 새 신호가 나왔거나, 일봉이 상승 흐름인데 4시간봉이나 1시간봉에 새 신호가 나온 종목입니다. 점검 기간은 주봉 상장 후 전체(최소 2년, 거래가 적어 대부분 표본부족), 일봉 약 2~3년, 4시간봉 약 200일, 1시간봉 약 50일입니다.
 <b class=g0>통과</b>=완료 거래 10회 이상이고 전체·뒤 절반 모두 그냥 보유보다 나았으며 낙폭이 작음. <span class=g1>표본부족</span>=거래 10회 미만. <span class=g2>미달</span>=나머지.<br>
 <small>수천 종목에 11개 규칙을 대면 우연히 좋아 보이는 것이 나옵니다. 통과도 미래를 보장하지 않습니다. 상장폐지 종목은 빠져 있어 과거 성적이 실제보다 좋게 보일 수 있습니다.</small></div>
 {btc_box(btc)}
-<p>봉 {''.join(f'<button class="tf{" on" if x == "전체" else ""}" onclick="tf(this,&quot;{x}&quot;)">{x}</button> ' for x in ('전체', '일봉', '4시간', '1시간'))}</p>
+<p>봉 {''.join(f'<button class="tf{" on" if x == "전체" else ""}" onclick="tf(this,&quot;{x}&quot;)">{x}</button> ' for x in ('전체', '주봉', '일봉', '4시간', '1시간'))}</p>
 <p>{tabs} <button onclick="only(this)">통과만</button> <input id=q placeholder="종목·아이디어 검색" oninput="f()"> <span id=cnt class=m></span></p>
 <div class=wrap><table id=c><thead><tr><th>시장</th><th>종목</th><th>종가</th><th>거래대금(20일 평균)</th><th>일봉 흐름·동의 갈래</th><th>걸린 이유와 점검 결과</th></tr></thead><tbody>{''.join(body)}</tbody></table></div>
 {perf_section(perf)}

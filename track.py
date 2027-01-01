@@ -20,7 +20,7 @@ def load_log(path):
         return list(csv.DictReader(fp))
 
 
-SPAN = {"1d": DAY, "4h": H4, "1h": pd.Timedelta(hours=1)}
+SPAN = {"1d": DAY, "4h": H4, "1h": pd.Timedelta(hours=1), "1w": 7 * DAY}
 
 
 def guess_bars(rows):
