@@ -46,7 +46,8 @@ def analyze(sym, df, tf):
     """한 종목·한 주기. 반환: 상태와 신호별 점검 결과."""
     pos = signals(df, WEEK_WARM if tf == "1w" else 100)
     out = {"on": [k for k, p in pos.items() if p[-1] == 1], "up": trend_up(df), "fresh": {},
-           "stats": {}, "close": float(df["close"].iloc[-1]), "asof": str(df["date"].iloc[-1])[:16]}
+           "stats": {}, "chg": float(df["close"].iloc[-1] / df["close"].iloc[-2] - 1) if len(df) > 1 else None,
+           "close": float(df["close"].iloc[-1]), "asof": str(df["date"].iloc[-1])[:16]}
     for k, p in pos.items():
         c = check(df, p, sym["market"], tf)
         out["stats"][k] = c
@@ -132,7 +133,7 @@ def candidates(rows):
         last = d if why[-1][0] == "주봉" else why[-1][1]    # 가장 짧은 봉의 값이 가장 최근
         cats = sorted({IDEAS[k][0] for k in d["on"]})
         out.append({"id": r["id"], "name": r["name"], "market": r["market"], "value": r["value"], "close": last["close"],
-                    "asof": last["asof"], "up": d["up"], "cats": cats, "grade": best[3]["grade"],
+                    "asof": last["asof"], "up": d["up"], "cats": cats, "grade": best[3]["grade"], "price": d["close"], "chg": d.get("chg"),
                     "why": [{"tf": t, "idea": k, "asof": x["asof"], "close": x["close"], **c} for t, x, k, c in why]})
     return sorted(out, key=lambda c: (GRADE[c["grade"]], -len(c["cats"]), -len(c["why"]), -c["value"]))
 
